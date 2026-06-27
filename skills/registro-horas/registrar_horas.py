@@ -60,11 +60,8 @@ def _login_manual(pw) -> None:
             "() => !location.pathname.startsWith('/login') && !location.hostname.includes('google')",
             timeout=480000,
         )
-        # Supabase escribe en localStorage de forma async tras el redirect.
-        page.wait_for_function(
-            "() => Object.keys(localStorage).some(k => k.includes('sb-') && k.includes('auth'))",
-            timeout=10000,
-        )
+        # Esperar a que la app cargue tras el redirect de OAuth.
+        page.wait_for_load_state("networkidle", timeout=15000)
         print(f"[ripor] ✅ Login detectado. URL: {page.url}")
         context.storage_state(path=str(STATE_FILE))
         warn_if_world_readable(STATE_FILE)
@@ -84,8 +81,36 @@ _MESES_ES = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
              "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"]
 
 
+def _mes_visible(page: Page) -> tuple[int, int]:
+    """(año, mes) del mes actualmente mostrado en el calendario."""
+    vals = page.eval_on_selector_all(
+        '[data-calendar-day]',
+        "els => els.map(e => e.getAttribute('data-value'))",
+    )
+    # El día 15 siempre pertenece al mes mostrado (nunca es relleno de otro mes).
+    for v in vals:
+        if v and v[8:10] == "15":
+            return int(v[0:4]), int(v[5:7])
+    mid = vals[len(vals) // 2]
+    return int(mid[0:4]), int(mid[5:7])
+
+
+def _navegar_a_mes(page: Page, fecha: date) -> None:
+    """Avanza/retrocede el calendario hasta el mes de `fecha`."""
+    objetivo = (fecha.year, fecha.month)
+    for _ in range(24):
+        actual = _mes_visible(page)
+        if actual == objetivo:
+            return
+        boton = "Previous" if actual > objetivo else "Next"
+        page.get_by_role("button", name=boton).click()
+        page.wait_for_timeout(350)
+    raise RuntimeError(f"No se pudo navegar al mes {objetivo[0]}-{objetivo[1]:02d}")
+
+
 def _seleccionar_fecha(page: Page, fecha: date) -> None:
     valor = fecha.isoformat()
+    _navegar_a_mes(page, fecha)
     locator = page.locator(f'[data-calendar-day][data-value="{valor}"]').first
     if locator.count() == 0:
         raise RuntimeError(f"No se encontró el día {valor} en el calendario visible")
@@ -158,8 +183,10 @@ def _rellenar_modal(
 
     page.fill("#textarea-description", descripcion)
     page.fill("#project-input-evidencia", evidencia)
-    page.fill("#medio-transporte-input", transporte)
-    page.press("#medio-transporte-input", "Tab")
+    transporte_input = page.locator("#medio-transporte-input")
+    if transporte_input.count() > 0:
+        transporte_input.fill(transporte)
+        transporte_input.press("Tab")
 
 
 def registrar_horas(
